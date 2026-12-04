@@ -1,5 +1,7 @@
 import os
+import re
 import queue
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +15,17 @@ except ImportError as exc:
     raise SystemExit("Missing dependencies. Run start.bat first.\n" + str(exc))
 
 APP = "SMR-DWN"
+APP_VERSION = "1.1.0"
+
+def read_build_number():
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    try:
+        return int((base / "build_number.txt").read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return 1
+
+BUILD_NUMBER = read_build_number()
+BUILD_LABEL = f"v{APP_VERSION} | BUILD {BUILD_NUMBER:04d}"
 DEFAULT_DIR = Path.home() / "Videos" / APP
 FORMATS = {
     "BEST AVAILABLE": "bv*+ba/b",
@@ -34,8 +47,8 @@ class SMRDWN:
 
     def __init__(self, root):
         self.root = root
-        root.title("SMR-DWN | Terminal Downloader")
-        root.geometry("900x690")
+        root.title(f"SMR-DWN | Terminal Downloader | {BUILD_LABEL}")
+        root.geometry("900x720")
         root.minsize(720, 560)
         root.configure(bg=self.BG)
         self.events = queue.Queue()
@@ -48,6 +61,7 @@ class SMRDWN:
         self._log("SMR-DWN TERMINAL DOWNLOADER", "title")
         self._log("SYSTEM  : ONLINE", "success")
         self._log("ENGINE  : yt-dlp / FFmpeg", "info")
+        self._log(f"VERSION : {BUILD_LABEL}", "info")
         self._log("TARGETS : YouTube / VK / supported public sources", "info")
         self._log(f"OUTPUT  : {self.output_dir}", "dim")
         self._log("READY   : Paste a video URL after the prompt and press ENTER.", "success")
@@ -63,7 +77,25 @@ class SMRDWN:
                  font=("Consolas", 25, "bold")).pack(side="left")
         tk.Label(header, text=" // TERMINAL DOWNLOADER", bg=self.BG,
                  fg=self.DIM, font=("Consolas", 11)).pack(side="left", pady=(10, 0))
-        tk.Frame(self.root, bg="#1c9d4d", height=1).pack(fill="x", padx=18, pady=(0, 12))
+        tk.Label(header, text=f"  {BUILD_LABEL}", bg=self.BG,
+                 fg=self.WHITE, font=("Consolas", 9)).pack(side="right", pady=(12, 0))
+        tk.Frame(self.root, bg="#1c9d4d", height=1).pack(fill="x", padx=18, pady=(0, 7))
+
+        # Slim illuminated progress strip at the top of the terminal.
+        progress_row = tk.Frame(self.root, bg=self.BG)
+        progress_row.pack(fill="x", padx=18, pady=(0, 10))
+        self.progress_canvas = tk.Canvas(
+            progress_row, height=7, bg="#102016", highlightthickness=1,
+            highlightbackground="#285b37", bd=0
+        )
+        self.progress_canvas.pack(side="left", fill="x", expand=True)
+        self.progress_text = tk.Label(
+            progress_row, text="0%", bg=self.BG, fg=self.WHITE,
+            font=("Consolas", 9), width=6, anchor="e"
+        )
+        self.progress_text.pack(side="right", padx=(9, 0))
+        self.root.update_idletasks()
+        self._set_progress(0)
 
         pane = tk.Frame(self.root, bg=self.PANEL, highlightbackground="#1d4b2b",
                         highlightthickness=1)
@@ -140,6 +172,21 @@ class SMRDWN:
         self.folder_label.pack(side="left", padx=9, fill="x", expand=True)
         self._button(folder, "CHANGE PATH", self.choose_folder).pack(side="right")
 
+        filename_row = tk.Frame(self.root, bg=self.BG)
+        filename_row.pack(fill="x", padx=18, pady=(0, 10))
+        tk.Label(
+            filename_row, text="FILE NAME:", bg=self.BG, fg=self.DIM,
+            font=("Consolas", 9, "bold")
+        ).pack(side="left")
+        self.filename_entry = tk.Entry(
+            filename_row, bg="#111b14", fg=self.WHITE,
+            insertbackground=self.GREEN, selectbackground="#214a30",
+            relief="flat", font=("Consolas", 10), highlightthickness=1,
+            highlightbackground="#285b37", highlightcolor=self.GREEN
+        )
+        self.filename_entry.pack(side="left", fill="x", expand=True, padx=(9, 8), ipady=6)
+        self._button(filename_row, "SAVE AS...", self.save_as).pack(side="right")
+
         bottom = tk.Frame(self.root, bg=self.BG)
         bottom.pack(fill="x", padx=18, pady=(0, 16))
         self.download_btn = self._button(bottom, "[ ENTER ] START DOWNLOAD",
@@ -157,6 +204,59 @@ class SMRDWN:
             disabledforeground="#4a6752", relief="flat", bd=0,
             padx=12, pady=8, font=("Consolas", 9, "bold"),
             cursor="hand2", highlightthickness=1, highlightbackground="#285b37")
+
+    def _set_progress(self, percent):
+        """Redraw a slim illuminated progress strip."""
+        if percent is None:
+            return
+        percent = max(0.0, min(100.0, float(percent)))
+        self.progress_text.configure(text=f"{percent:3.0f}%")
+        canvas = self.progress_canvas
+        canvas.delete("all")
+        width = max(1, canvas.winfo_width())
+        height = max(5, canvas.winfo_height())
+        canvas.create_rectangle(0, 0, width, height, fill="#102016", outline="")
+        fill_width = int(width * percent / 100.0)
+        if fill_width > 0:
+            canvas.create_rectangle(0, 0, fill_width, height, fill="#176b34", outline="")
+            canvas.create_rectangle(0, 1, fill_width, max(2, height - 1),
+                                    fill="#39d96b", outline="")
+            canvas.create_rectangle(0, 2, fill_width, max(3, height - 2),
+                                    fill="#8dffad", outline="")
+            canvas.create_rectangle(max(0, fill_width - 3), 0, fill_width, height,
+                                    fill="#ffffff", outline="")
+
+    def _sanitize_filename(self, value):
+        name = value.strip()
+        if not name:
+            return ""
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+        if Path(name).suffix.lower() in {".mp4", ".mkv", ".webm", ".mp3", ".m4a", ".mov"}:
+            name = Path(name).stem
+        if name.upper() in {"CON", "PRN", "AUX", "NUL"} or re.fullmatch(r"(COM|LPT)[1-9]", name.upper()):
+            name = "_" + name
+        return name[:150]
+
+    def save_as(self):
+        """Choose both the output directory and a custom base filename."""
+        initial_name = self.filename_entry.get().strip() or "video"
+        chosen = filedialog.asksaveasfilename(
+            title="Choose save location and file name",
+            initialdir=str(self.output_dir if self.output_dir.exists() else Path.home()),
+            initialfile=initial_name,
+            filetypes=[("Video and audio files", "*.mp4 *.mkv *.webm *.mp3 *.m4a"),
+                       ("All files", "*.*")]
+        )
+        if chosen:
+            target = Path(chosen)
+            self.output_dir = target.parent
+            base_name = target.name
+            if Path(base_name).suffix.lower() in {".mp4", ".mkv", ".webm", ".mp3", ".m4a", ".mov"}:
+                base_name = Path(base_name).stem
+            self.filename_entry.delete(0, "end")
+            self.filename_entry.insert(0, base_name)
+            self.folder_label.configure(text=str(self.output_dir))
+            self._log(f"SAVE TARGET SET: {target}", "success")
 
     def _log(self, message, tag="info"):
         stamp = datetime.now().strftime("%H:%M:%S")
@@ -254,17 +354,24 @@ class SMRDWN:
             self._log("ERROR: enter a full http:// or https:// URL.", "error")
             return
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        typed_name = self.filename_entry.get()
+        filename = self._sanitize_filename(typed_name)
+        if typed_name.strip() and not filename:
+            self._log("ERROR: file name is empty or invalid.", "error")
+            return
         self.busy = True
         self.download_btn.configure(state="disabled")
+        self._set_progress(0)
         audio, playlist, quality, folder = (self.audio_only.get(),
             self.playlist.get(), self.quality_value.get(), self.output_dir)
         self._log(f"REQUEST : {url}", "info")
         self._log(f"QUALITY : {'AUDIO / MP3 320K' if audio else quality}", "info")
+        self._log(f"FILE    : {filename if filename else 'original video title'}", "info")
         self._log("STATUS  : resolving media and preparing download...", "warning")
         threading.Thread(target=self._download_worker,
-            args=(url, audio, playlist, quality, folder), daemon=True).start()
+            args=(url, audio, playlist, quality, folder, filename), daemon=True).start()
 
-    def _download_worker(self, url, audio, playlist, quality, folder):
+    def _download_worker(self, url, audio, playlist, quality, folder, filename):
         try:
             ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
             def hook(data):
@@ -275,12 +382,18 @@ class SMRDWN:
                     pct = done / total * 100 if total else 0
                     speed = data.get("_speed_str", "calculating").strip()
                     eta = data.get("_eta_str", "unknown").strip()
-                    self.events.put(("progress", f"DOWNLOADING {pct:5.1f}% | {speed} | ETA {eta}"))
+                    self.events.put(("progress", pct, f"DOWNLOADING {pct:5.1f}% | {speed} | ETA {eta}"))
                 elif status == "finished":
-                    self.events.put(("progress", "TRANSFER COMPLETE | merging media streams..."))
+                    self.events.put(("progress", 98, "TRANSFER COMPLETE | merging media streams..."))
+            if filename and playlist:
+                output_template = str(folder / f"{filename} - %(playlist_index)03d - %(title).100B [%(id)s].%(ext)s")
+            elif filename:
+                output_template = str(folder / f"{filename}.%(ext)s")
+            else:
+                output_template = str(folder / "%(title).180B [%(id)s].%(ext)s")
             opts = {
                 "format": "bestaudio/best" if audio else FORMATS[quality],
-                "outtmpl": str(folder / "%(title).180B [%(id)s].%(ext)s"),
+                "outtmpl": output_template,
                 "noplaylist": not playlist, "windowsfilenames": True,
                 "quiet": True, "no_warnings": True, "progress_hooks": [hook],
                 "ffmpeg_location": ffmpeg_exe, "overwrites": False,
@@ -304,11 +417,13 @@ class SMRDWN:
             while True:
                 event = self.events.get_nowait()
                 if event[0] == "progress":
-                    self._log(event[1], "info")
+                    self._set_progress(event[1])
+                    self._log(event[2], "info")
                 elif event[0] == "done":
                     self.busy = False
                     self.download_btn.configure(state="normal")
                     if event[1]:
+                        self._set_progress(100)
                         self._log(f"SUCCESS: {event[2]}", "success")
                         self._log(f"SAVED TO: {self.output_dir}", "success")
                     else:
