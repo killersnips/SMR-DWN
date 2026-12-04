@@ -15,7 +15,7 @@ except ImportError as exc:
     raise SystemExit("Missing dependencies. Run start.bat first.\n" + str(exc))
 
 APP = "SMR-DWN"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 def read_build_number():
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -48,12 +48,13 @@ class SMRDWN:
     def __init__(self, root):
         self.root = root
         root.title(f"SMR-DWN | Terminal Downloader | {BUILD_LABEL}")
-        root.geometry("900x720")
-        root.minsize(720, 560)
+        root.geometry("900x750")
+        root.minsize(720, 590)
         root.configure(bg=self.BG)
         self.events = queue.Queue()
         self.busy = False
         self.output_dir = DEFAULT_DIR
+        self.output_dir_var = tk.StringVar(value=str(self.output_dir))
         self.audio_only = tk.BooleanVar(value=False)
         self.playlist = tk.BooleanVar(value=False)
         self.quality_value = tk.StringVar(value="BEST AVAILABLE")
@@ -127,11 +128,7 @@ class SMRDWN:
             highlightbackground="#285b37", highlightcolor=self.GREEN)
         self.url_entry.pack(side="left", fill="x", expand=True, ipady=9)
         self.url_entry.bind("<Return>", lambda _e: self._handle_prompt())
-        # Explicit Windows clipboard shortcuts for reliable paste/copy/cut.
-        self.url_entry.bind("<Control-KeyPress>", self._handle_control_key)
-        self.url_entry.bind("<Control-v>", self._paste_clipboard)
-        self.url_entry.bind("<Control-V>", self._paste_clipboard)
-        self.url_entry.bind("<Shift-Insert>", self._paste_clipboard)
+        self._bind_clipboard_shortcuts(self.url_entry)
         self.url_entry.focus_set()
 
         controls = tk.Frame(self.root, bg=self.BG)
@@ -167,9 +164,14 @@ class SMRDWN:
         folder.pack(fill="x", padx=18, pady=(0, 8))
         tk.Label(folder, text="SAVE TO:", bg=self.BG, fg=self.DIM,
                  font=("Consolas", 9, "bold")).pack(side="left")
-        self.folder_label = tk.Label(folder, text=str(self.output_dir),
-            bg=self.BG, fg=self.WHITE, font=("Consolas", 9), anchor="w")
-        self.folder_label.pack(side="left", padx=9, fill="x", expand=True)
+        self.folder_entry = tk.Entry(
+            folder, textvariable=self.output_dir_var, bg="#111b14", fg=self.WHITE,
+            insertbackground=self.GREEN, selectbackground="#214a30",
+            relief="flat", font=("Consolas", 9), highlightthickness=1,
+            highlightbackground="#285b37", highlightcolor=self.GREEN
+        )
+        self.folder_entry.pack(side="left", padx=9, fill="x", expand=True, ipady=6)
+        self._bind_clipboard_shortcuts(self.folder_entry)
         self._button(folder, "CHANGE PATH", self.choose_folder).pack(side="right")
 
         filename_row = tk.Frame(self.root, bg=self.BG)
@@ -250,6 +252,7 @@ class SMRDWN:
         if chosen:
             target = Path(chosen)
             self.output_dir = target.parent
+            self.output_dir_var.set(str(self.output_dir))
             base_name = target.name
             if Path(base_name).suffix.lower() in {".mp4", ".mkv", ".webm", ".mp3", ".m4a", ".mov"}:
                 base_name = Path(base_name).stem
@@ -288,6 +291,17 @@ class SMRDWN:
         else:
             self._log(f"UNKNOWN COMMAND: {text}. Type help.", "warning")
 
+    def _bind_clipboard_shortcuts(self, widget):
+        """Bind Windows clipboard shortcuts to any editable text field."""
+        widget.bind("<Control-KeyPress>", self._handle_control_key)
+        widget.bind("<Control-v>", self._paste_clipboard)
+        widget.bind("<Control-V>", self._paste_clipboard)
+        widget.bind("<Shift-Insert>", self._paste_clipboard)
+
+    def _event_entry(self, event=None):
+        widget = getattr(event, "widget", None)
+        return widget if isinstance(widget, tk.Entry) else self.url_entry
+
     def _handle_control_key(self, event):
         key = event.keysym.lower()
         if key == "v":
@@ -298,33 +312,34 @@ class SMRDWN:
             return self._cut_selection(event)
         return None
 
-    def _paste_clipboard(self, _event=None):
+    def _paste_clipboard(self, event=None):
+        widget = self._event_entry(event)
         try:
             pasted = self.root.clipboard_get()
-            if self.url_entry.selection_present():
-                self.url_entry.delete("sel.first", "sel.last")
-            self.url_entry.insert(tk.INSERT, pasted)
+            if widget.selection_present():
+                widget.delete("sel.first", "sel.last")
+            widget.insert(tk.INSERT, pasted)
         except tk.TclError:
-            # Empty or unavailable clipboard: do nothing, don't interrupt typing.
             pass
-        self.url_entry.focus_set()
+        widget.focus_set()
         return "break"
 
-    def _copy_selection(self, _event=None):
+    def _copy_selection(self, event=None):
+        widget = self._event_entry(event)
         try:
-            if self.url_entry.selection_present():
-                selected = self.url_entry.selection_get()
+            if widget.selection_present():
                 self.root.clipboard_clear()
-                self.root.clipboard_append(selected)
+                self.root.clipboard_append(widget.selection_get())
         except tk.TclError:
             pass
         return "break"
 
     def _cut_selection(self, event=None):
+        widget = self._event_entry(event)
         self._copy_selection(event)
         try:
-            if self.url_entry.selection_present():
-                self.url_entry.delete("sel.first", "sel.last")
+            if widget.selection_present():
+                widget.delete("sel.first", "sel.last")
         except tk.TclError:
             pass
         return "break"
@@ -332,18 +347,46 @@ class SMRDWN:
     def _toggle_quality(self):
         self.quality.configure(state="disabled" if self.audio_only.get() else "readonly")
 
+    def _sync_output_dir(self, create=False):
+        raw_path = self.output_dir_var.get().strip().strip('"')
+        if not raw_path:
+            raise ValueError("Specify a download folder in SAVE TO.")
+        path = Path(os.path.expandvars(os.path.expanduser(raw_path)))
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        path = path.resolve()
+        if path.exists() and not path.is_dir():
+            raise NotADirectoryError(f"Download path is a file, not a folder: {path}")
+        if create:
+            path.mkdir(parents=True, exist_ok=True)
+        self.output_dir = path
+        self.output_dir_var.set(str(path))
+        return path
+
     def choose_folder(self):
-        chosen = filedialog.askdirectory(title="Select download directory",
-            initialdir=str(self.output_dir if self.output_dir.exists() else Path.home()))
+        try:
+            initial = self._sync_output_dir(create=False)
+            if not initial.exists():
+                initial = Path.home()
+        except (OSError, ValueError):
+            initial = Path.home()
+        chosen = filedialog.askdirectory(
+            title="Select download directory",
+            initialdir=str(initial),
+            mustexist=False
+        )
         if chosen:
-            self.output_dir = Path(chosen)
-            self.folder_label.configure(text=str(self.output_dir))
+            self.output_dir = Path(chosen).resolve()
+            self.output_dir_var.set(str(self.output_dir))
             self._log(f"OUTPUT DIRECTORY SET: {self.output_dir}", "success")
 
     def open_folder(self):
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(self.output_dir))
-        self._log(f"OPENED DIRECTORY: {self.output_dir}", "info")
+        try:
+            folder = self._sync_output_dir(create=True)
+            os.startfile(str(folder))
+            self._log(f"OPENED DIRECTORY: {folder}", "info")
+        except (OSError, ValueError) as exc:
+            self._log(f"ERROR: invalid output folder: {exc}", "error")
 
     def start_download(self):
         if self.busy:
@@ -353,7 +396,11 @@ class SMRDWN:
         if not url.startswith(("https://", "http://")):
             self._log("ERROR: enter a full http:// or https:// URL.", "error")
             return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            folder = self._sync_output_dir(create=True)
+        except (OSError, ValueError) as exc:
+            self._log(f"ERROR: cannot use download folder: {exc}", "error")
+            return
         typed_name = self.filename_entry.get()
         filename = self._sanitize_filename(typed_name)
         if typed_name.strip() and not filename:
@@ -362,8 +409,8 @@ class SMRDWN:
         self.busy = True
         self.download_btn.configure(state="disabled")
         self._set_progress(0)
-        audio, playlist, quality, folder = (self.audio_only.get(),
-            self.playlist.get(), self.quality_value.get(), self.output_dir)
+        audio, playlist, quality = (self.audio_only.get(),
+            self.playlist.get(), self.quality_value.get())
         self._log(f"REQUEST : {url}", "info")
         self._log(f"QUALITY : {'AUDIO / MP3 320K' if audio else quality}", "info")
         self._log(f"FILE    : {filename if filename else 'original video title'}", "info")
