@@ -4,14 +4,14 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 datas = [('build_number.txt', '.')]
 binaries = []
 hiddenimports = []
-tmp_ret = collect_all('yt_dlp')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('yt_dlp_plugins')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-datas += copy_metadata('yt-dlp-yandex-music')
-tmp_ret = collect_all('imageio_ffmpeg')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
+for package in ('yt_dlp', 'yt_dlp_plugins', 'imageio_ffmpeg'):
+    package_data, package_binaries, package_hidden = collect_all(package)
+    datas += package_data
+    binaries += package_binaries
+    hiddenimports += package_hidden
+
+datas += copy_metadata('yt-dlp-yandex-music')
 
 a = Analysis(
     ['main.py'],
@@ -22,12 +22,11 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['websocket.tests'],
     noarchive=False,
     optimize=0,
 )
 pyz = PYZ(a.pure)
-
 exe = EXE(
     pyz,
     a.scripts,

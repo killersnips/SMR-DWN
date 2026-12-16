@@ -2,3 +2,5 @@ yt-dlp[default]==2026.12.12
 yt-dlp-yandex-music==2026.9.24
 imageio-ffmpeg>=0.6.0
 pyinstaller>=6.10.0
+websocket-client>=1.8.0,<2.0
+beautifulsoup4>=4.12.0,<5

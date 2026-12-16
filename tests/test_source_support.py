@@ -49,6 +49,10 @@ class SourceSupportTests(unittest.TestCase):
             parse_vk_audio_url("https://vk.com/audio"),
             {"kind": "library", "owner_id": None},
         )
+        self.assertEqual(
+            parse_vk_audio_url("https://vk.com/audios-123"),
+            {"kind": "library", "owner_id": -123},
+        )
         self.assertIsNone(parse_vk_audio_url("https://vk.com/audio_search"))
 
 if __name__ == "__main__":
