@@ -11,7 +11,7 @@ if errorlevel 1 exit /b 1
 py -3 -m py_compile main.py
 if errorlevel 1 exit /b 1
 
-py -3 -m PyInstaller --noconfirm --clean --windowed --name SMR-DWN --add-data "build_number.txt;." --collect-all yt_dlp --collect-all imageio_ffmpeg main.py
+py -3 -m PyInstaller --noconfirm --clean SMR-DWN.spec
 if errorlevel 1 exit /b 1
 
 echo.

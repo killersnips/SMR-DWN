@@ -2,5 +2,11 @@ __pycache__/
 *.pyc
 build/
 dist/
-*.spec
+VideoGrabber.spec
+SMR-DWN-v*-windows-x64.zip
 .venv/
+
+# Yandex Music session files contain account cookies.
+*cookies*.txt
+.yandex-cookies/
+*yandex*.txt
