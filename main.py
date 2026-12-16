@@ -423,10 +423,10 @@ class SMRDWN:
             return
         cmd = text.lower()
         if cmd in ("help", "/help"):
-            self._log("COMMANDS: paste URL | help | folder | clear | cookies", "info")
-            self._log("OPTIONS : AUDIO ONLY exports MP3. Yandex Music requires your own session cookies.", "dim")
-        elif cmd in ("cookies", "/cookies"):
-            self.choose_yandex_cookies()
+            self._log("COMMANDS: paste URL | help | folder | clear | open browser", "info")
+            self._log("OPTIONS : AUDIO ONLY exports MP3. VK and Yandex use the dedicated browser profile.", "dim")
+        elif cmd in ("open browser", "browser", "/browser"):
+            self.open_browser_session()
         elif cmd in ("folder", "/folder"):
             self.open_folder()
         elif cmd in ("clear", "/clear"):
