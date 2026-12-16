@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import tkinter as tk
 from tkinter import ttk, filedialog
+from browser_session import BrowserSession, has_service_session
 from vk_audio import download_vk_audio
 
 try:
@@ -21,7 +22,7 @@ except ImportError as exc:
     raise SystemExit("Missing dependencies. Run start.bat first.\n" + str(exc))
 
 APP = "SMR-DWN"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 def read_build_number():
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -116,10 +117,54 @@ def parse_vk_audio_url(url):
     if match:
         return {"kind": "track", "owner_id": int(match.group(1)), "audio_id": int(match.group(2))}
 
+    match = re.fullmatch(r"/audios(-?\d+)", path)
+    if match:
+        return {"kind": "library", "owner_id": int(match.group(1))}
+
     if path == "/audio":
         return {"kind": "library", "owner_id": None}
 
     return None
+
+
+def _validate_yandex_full_streams(info):
+    """Reject short previews and streams we cannot verify as full MP3/audio."""
+    entries = info.get("entries") if isinstance(info, dict) else None
+    if entries is None:
+        entries = [info]
+    else:
+        entries = [entry for entry in entries if isinstance(entry, dict)]
+    if not entries:
+        raise RuntimeError("Яндекс Музыка не вернула доступных аудиозаписей.")
+
+    for entry in entries:
+        formats = entry.get("formats") or [entry]
+        audio_formats = [
+            item for item in formats
+            if item.get("acodec") not in (None, "none") and item.get("url")
+        ]
+        if not audio_formats:
+            raise RuntimeError(
+                "Яндекс не предоставил прямой аудиопоток для одной из записей."
+            )
+        best = max(
+            audio_formats,
+            key=lambda item: (
+                item.get("abr") or 0,
+                item.get("tbr") or 0,
+                item.get("filesize") or 0,
+            ),
+        )
+        marker = f"{best.get('url', '')} {best.get('format_id', '')}".lower()
+        if "preview" in marker or "sample" in marker:
+            raise RuntimeError(
+                "Яндекс отдал только короткий preview, а не полный трек. "
+                "Проверь действующую сессию и права аккаунта; preview не будет сохранён как песня."
+            )
+        if ".m3u8" in marker or "audio_api_unavailable" in marker:
+            raise RuntimeError(
+                "Яндекс вернул защищённый поток, который SMR-DWN не обрабатывает."
+            )
 
 
 class SMRDWN:
@@ -135,8 +180,8 @@ class SMRDWN:
     def __init__(self, root):
         self.root = root
         root.title(f"SMR-DWN | Terminal Downloader | {BUILD_LABEL}")
-        root.geometry("900x790")
-        root.minsize(720, 630)
+        root.geometry("900x730")
+        root.minsize(720, 590)
         root.configure(bg=self.BG)
         self.events = queue.Queue()
         self.busy = False
@@ -145,8 +190,8 @@ class SMRDWN:
         self.audio_only = tk.BooleanVar(value=False)
         self.playlist = tk.BooleanVar(value=False)
         self.quality_value = tk.StringVar(value="BEST AVAILABLE")
-        self.yandex_cookies_var = tk.StringVar(value="")
-        self.vk_token_var = tk.StringVar(value="")
+        self.browser_session = BrowserSession()
+        self.session_status = None
         self._build()
         self._log("SMR-DWN TERMINAL DOWNLOADER", "title")
         self._log("SYSTEM  : ONLINE", "success")
@@ -154,8 +199,8 @@ class SMRDWN:
         self._log(f"VERSION : {BUILD_LABEL}", "info")
         self._log("TARGETS : YouTube / VK video + audio / Yandex Music MP3 / yt-dlp", "info")
         self._log(f"OUTPUT  : {self.output_dir}", "dim")
-        self._log("READY   : Yandex uses cookies; VK Audio uses an approved-app token.", "success")
-        self._log("COMMANDS: help | folder | clear | cookies", "dim")
+        self._log("AUDIO   : browser session for VK / Yandex; no token or cookie export.", "success")
+        self._log("COMMANDS: help | folder | clear | open browser", "dim")
         self._log("-" * 78, "dim")
         root.after(100, self._process_events)
         root.protocol("WM_DELETE_WINDOW", self._close)
@@ -249,34 +294,18 @@ class SMRDWN:
         tk.Checkbutton(toggles, text="PLAYLIST", variable=self.playlist,
             **common).pack(anchor="w")
 
-        cookie_row = tk.Frame(self.root, bg=self.BG)
-        cookie_row.pack(fill="x", padx=18, pady=(0, 8))
-        tk.Label(cookie_row, text="YANDEX COOKIES:", bg=self.BG, fg=self.DIM,
+        session_row = tk.Frame(self.root, bg=self.BG)
+        session_row.pack(fill="x", padx=18, pady=(0, 8))
+        tk.Label(session_row, text="AUDIO SESSION:", bg=self.BG, fg=self.DIM,
                  font=("Consolas", 9, "bold")).pack(side="left")
-        self.yandex_cookies_entry = tk.Entry(
-            cookie_row, textvariable=self.yandex_cookies_var, bg="#111b14",
-            fg=self.WHITE, insertbackground=self.GREEN, selectbackground="#214a30",
-            relief="flat", font=("Consolas", 9), highlightthickness=1,
-            highlightbackground="#285b37", highlightcolor=self.GREEN
+        self._button(
+            session_row, "OPEN BROWSER", self.open_browser_session
+        ).pack(side="left", padx=(9, 12))
+        self.session_status = tk.Label(
+            session_row, text="VK / YANDEX · NO MANUAL TOKENS",
+            bg=self.BG, fg=self.DIM, font=("Consolas", 8)
         )
-        self.yandex_cookies_entry.pack(side="left", padx=9, fill="x", expand=True, ipady=6)
-        self._bind_clipboard_shortcuts(self.yandex_cookies_entry)
-        self._button(cookie_row, "SELECT COOKIES...", self.choose_yandex_cookies).pack(side="right")
-
-        vk_row = tk.Frame(self.root, bg=self.BG)
-        vk_row.pack(fill="x", padx=18, pady=(0, 8))
-        tk.Label(vk_row, text="VK AUDIO TOKEN:", bg=self.BG, fg=self.DIM,
-                 font=("Consolas", 9, "bold")).pack(side="left")
-        self.vk_token_entry = tk.Entry(
-            vk_row, textvariable=self.vk_token_var, show="*", bg="#111b14",
-            fg=self.WHITE, insertbackground=self.GREEN, selectbackground="#214a30",
-            relief="flat", font=("Consolas", 9), highlightthickness=1,
-            highlightbackground="#285b37", highlightcolor=self.GREEN
-        )
-        self.vk_token_entry.pack(side="left", padx=9, fill="x", expand=True, ipady=6)
-        self._bind_clipboard_shortcuts(self.vk_token_entry)
-        tk.Label(vk_row, text="MEMORY ONLY", bg=self.BG, fg=self.DIM,
-                 font=("Consolas", 8)).pack(side="right")
+        self.session_status.pack(side="left")
 
         folder = tk.Frame(self.root, bg=self.BG)
         folder.pack(fill="x", padx=18, pady=(0, 8))
@@ -483,14 +512,14 @@ class SMRDWN:
         self.output_dir_var.set(str(path))
         return path
 
-    def choose_yandex_cookies(self):
-        path = filedialog.askopenfilename(
-            title="Select Yandex Music cookies (Netscape format)",
-            filetypes=(("Cookie text files", "*.txt"), ("All files", "*.*")),
-        )
-        if path:
-            self.yandex_cookies_var.set(path)
-            self._log("YANDEX SESSION FILE SELECTED. COOKIE CONTENT IS NEVER LOGGED.", "success")
+    def open_browser_session(self):
+        try:
+            message = self.browser_session.open()
+            self.session_status.configure(text="BROWSER PROFILE · SIGN IN THERE", fg=self.GREEN)
+            self._log(message, "success")
+            self._log("SESSION: stored by the browser profile; never exported to a cookie file.", "dim")
+        except Exception as exc:
+            self._log(f"BROWSER SESSION: {exc}", "error")
 
     def choose_folder(self):
         try:
@@ -525,28 +554,29 @@ class SMRDWN:
         if not url.startswith(("https://", "http://")):
             self._log("ERROR: enter a full http:// or https:// URL.", "error")
             return
+
         is_yandex = is_yandex_music_url(url)
-        vk_source = parse_vk_audio_url(url) if is_vk_music_url(url) else None
-        vk_token = None
-        if is_vk_music_url(url):
-            if not vk_source:
-                self._log("VK AUDIO: unsupported link format. Open a track, playlist, or /audio page.", "error")
+        is_vk_audio = is_vk_music_url(url)
+        vk_source = parse_vk_audio_url(url) if is_vk_audio else None
+        if is_vk_audio and not vk_source:
+            self._log("VK AUDIO: unsupported link. Use a track, playlist, or your /audio page.", "error")
+            return
+
+        cookie_jar = None
+        if is_yandex or is_vk_audio:
+            try:
+                cookie_jar = self.browser_session.get_cookie_jar()
+            except Exception as exc:
+                self._log(f"AUDIO SESSION: {exc}", "error")
+                self._log("Use OPEN BROWSER, sign in to the service, then retry.", "warning")
                 return
-            vk_token = self.vk_token_var.get().strip()
-            if not vk_token:
-                self._log("VK AUDIO: enter a user access token with the audio permission.", "error")
+
+            service = "yandex" if is_yandex else "vk"
+            if not has_service_session(cookie_jar, service):
+                self._log(f"{service.upper()}: session not found in the SMR-DWN browser profile.", "error")
+                self._log("Press OPEN BROWSER and sign in to the service in that window.", "warning")
                 return
-        cookiefile = None
-        if is_yandex:
-            raw_cookie_path = self.yandex_cookies_var.get().strip().strip('"')
-            if not raw_cookie_path:
-                self._log("YANDEX MUSIC: select your exported cookies file first.", "error")
-                return
-            cookie_path = Path(os.path.expandvars(os.path.expanduser(raw_cookie_path)))
-            if not cookie_path.is_file():
-                self._log("YANDEX MUSIC: selected cookies file does not exist or is not readable.", "error")
-                return
-            cookiefile = str(cookie_path.resolve())
+
         try:
             folder = self._sync_output_dir(create=True)
         except (OSError, ValueError) as exc:
@@ -557,20 +587,21 @@ class SMRDWN:
         if typed_name.strip() and not filename:
             self._log("ERROR: file name is empty or invalid.", "error")
             return
+
         if vk_source:
             self.busy = True
             self.download_btn.configure(state="disabled")
             self._set_progress(0)
-            self._log("SOURCE  : VK official audio API", "info")
-            self._log("REQUEST : VK audio catalog link (token hidden)", "info")
-            self._log("FORMAT  : MP3 source stream", "info")
-            self._log("STATUS  : requesting authorized audio metadata...", "warning")
+            self._log("SOURCE  : VK AUDIO PAGE GRABBER", "info")
+            self._log("SESSION : local browser session detected; no API token.", "success")
+            self._log("FORMAT  : direct MP3 stream only; protected streams are skipped.", "info")
             threading.Thread(
                 target=self._download_vk_music_worker,
-                args=(vk_source, vk_token, folder, filename),
+                args=(vk_source, cookie_jar, folder, filename),
                 daemon=True,
             ).start()
             return
+
         self.busy = True
         self.download_btn.configure(state="disabled")
         self._set_progress(0)
@@ -578,33 +609,35 @@ class SMRDWN:
         playlist = self.playlist.get() or (is_yandex and is_yandex_collection_url(url))
         quality = self.quality_value.get()
         self._log(f"REQUEST : {url}", "info")
-        self._log(f"QUALITY : {'AUDIO / MP3 320K' if audio else quality}", "info")
-        if is_yandex and not self.audio_only.get():
-            self._log("SOURCE  : Yandex Music — audio-only mode enabled automatically.", "info")
-        if is_yandex and playlist and not self.playlist.get():
-            self._log("SOURCE  : Yandex collection detected — playlist mode enabled automatically.", "info")
-        self._log(f"FILE    : {filename if filename else 'original video title'}", "info")
-        self._log("STATUS  : resolving media and preparing download...", "warning")
-        threading.Thread(target=self._download_worker,
-            args=(url, audio, playlist, quality, folder, filename, cookiefile), daemon=True).start()
+        self._log(f"QUALITY : {'AUDIO / MP3' if audio else quality}", "info")
+        if is_yandex:
+            self._log("SOURCE  : YANDEX MUSIC PAGE GRABBER", "info")
+            self._log("SESSION : local browser session detected; no cookies export.", "success")
+            if playlist:
+                self._log("MODE    : collection detected; downloading available full tracks.", "info")
+        self._log(f"FILE    : {filename if filename else 'original media title'}", "info")
+        self._log("STATUS  : resolving media and checking stream availability...", "warning")
+        threading.Thread(
+            target=self._download_worker,
+            args=(url, audio, playlist, quality, folder, filename, cookie_jar),
+            daemon=True,
+        ).start()
 
-    def _download_vk_music_worker(self, source, access_token, folder, filename):
+    def _download_vk_music_worker(self, source, cookie_jar, folder, filename):
         def progress(percent, message):
             self.events.put(("progress", percent, message))
 
         try:
             saved = download_vk_audio(
-                source, access_token, folder, filename, progress_callback=progress
+                source, cookie_jar, folder, filename, progress_callback=progress
             )
             self.events.put((
                 "done", True, f"VK AUDIO: {len(saved)} MP3 file(s) saved"
             ))
         except Exception as exc:
-            self.events.put((
-                "done", False, str(exc).replace(access_token, "[hidden]")
-            ))
+            self.events.put(("done", False, str(exc)))
 
-    def _download_worker(self, url, audio, playlist, quality, folder, filename, cookiefile=None):
+    def _download_worker(self, url, audio, playlist, quality, folder, filename, cookie_jar=None):
         try:
             ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
             def hook(data):
@@ -632,8 +665,6 @@ class SMRDWN:
                 "ffmpeg_location": ffmpeg_exe, "overwrites": False,
                 "continuedl": True, "retries": 3, "fragment_retries": 3,
             }
-            if cookiefile:
-                opts["cookiefile"] = cookiefile
             if audio:
                 opts["postprocessors"] = [{
                     "key": "FFmpegExtractAudio", "preferredcodec": "mp3",
@@ -642,7 +673,15 @@ class SMRDWN:
             else:
                 opts["merge_output_format"] = "mp4"
             with yt_dlp.YoutubeDL(opts) as downloader:
-                info = downloader.extract_info(url, download=True)
+                if cookie_jar is not None:
+                    for cookie in cookie_jar:
+                        downloader.cookiejar.set_cookie(cookie)
+                if is_yandex_music_url(url):
+                    info = downloader.extract_info(url, download=False)
+                    _validate_yandex_full_streams(info)
+                    info = downloader.process_ie_result(info, download=True)
+                else:
+                    info = downloader.extract_info(url, download=True)
             self.events.put(("done", True, info.get("title", "Media")))
         except Exception as exc:
             self.events.put(("done", False, str(exc)))
