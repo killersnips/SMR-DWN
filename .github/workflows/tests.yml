@@ -23,7 +23,7 @@ jobs:
         shell: pwsh
         run: |
           $extractors = python -m yt_dlp --list-extractors | Out-String
-          if ($LASTEXITCODE -ne 0 -or $extractors -notmatch "YandexMusicTrack") {
+          if ($LASTEXITCODE -ne 0 -or $extractors -notmatch "yandexmusic:track") {
             throw "Yandex Music plugin extractor is not available"
           }
       - name: Build Windows application
